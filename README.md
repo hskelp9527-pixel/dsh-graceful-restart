@@ -20,6 +20,7 @@ DSH Web 是单进程多会话架构。更新插件(尤其 `dsh plugin add/update
 - **`gracefulRestart` RPC**：`restart` / `status` / `getSettings` / `setSettings`，可被任意客户端/宿主插件调用。
 - **自动重启授权**：一次授权(持久化到 `$DSH_HOME/graceful-restart.json`)，之后安装/卸载/启停插件时自动排队重启，全程零点击；即使设置页已关闭也照样生效(宿主侧直连服务)。
 - **排水保护**：重启前轮询 `ctx.agents`，直到没有 `running` 的会话；等待用户审批/回答的会话视为空闲，不会被拖住。默认最多等 10 分钟，超时兜底重启。
+- **重启续跑**：真的被打断的回合（`/restart now`、排水超时）会在退出前记下会话；重启回来后，这些会话一恢复就自动收到一条「从中断处继续」的消息，不用你再敲一遍。排水成功的重启不记录——它没打断任何东西。
 - **配套桌面守护**：DSH 桌面壳(`desktop/main.js`)死亡自动拉起 + 3 秒心跳 + 页面自动刷新 + 崩溃循环保护(见 [docs/desktop-watchdog.md](./docs/desktop-watchdog.md))。
 
 ## 安装
@@ -74,12 +75,16 @@ RPC 走 DSH 标准通道：`POST /api/gracefulRestart/<method>`，`args` 对象�
 2. **排水**：`ctx.agents.list()` 中仍有 `status === "running"` 的 Agent 时，每秒轮询等待；回合结束即会话落盘，因此退出点永远不会切断在途步骤。
 3. **优雅退出**：调用启动器提供的 `ctx.appExit(code)`（有界关停：冲刷会话、拆除插件树、回收 MCP 子进程），随后进程退出。
 4. **守护拉起**：桌面壳看门狗探测到服务死亡后自动重启并刷新页面；会话完整保留在 `~/.dsh/sessions/<workspace>/<id>/session.jsonl.zstd`，侧边栏可随时找回。
+5. **续跑**：退出前把当时仍在 `running` 的会话 id 写进 `graceful-restart.json`；新进程启动时读出并**先清空文件**（一次重启只续一次，中途崩了也不会重放），然后监听 `agent/created`，会话一回到在线状态就 `agent.followup()` 投一条续跑消息。防死循环三道闸：一次性消费、15 分钟新鲜期、同一会话最多连续续跑 3 次。
 
 ## 开发
 
 ```bash
 # 语法校验
 node --check lib/index.js
+
+# 续跑逻辑自检（标记、一次性消费、链路上限、过期丢弃）
+node scripts/continuation-test.mjs
 
 # 本地直连插件（无需客户端）
 # 直接修改源码后重启 dsh web 生效
@@ -91,7 +96,9 @@ node --check lib/index.js
 dsh-graceful-restart/
 ├── package.json
 ├── lib/
-│   └── index.js        # 宿主端：命令 + RPC + 排水 + 授权存储
+│   └── index.js        # 宿主端：命令 + RPC + 排水 + 授权存储 + 重启续跑
+├── scripts/
+│   └── continuation-test.mjs # 续跑逻辑自检
 ├── docs/
 │   └── desktop-watchdog.md   # 桌面壳守护补丁说明
 ├── README.md / README.en.md

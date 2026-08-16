@@ -51,15 +51,25 @@ function killServerTree(intentional = true) {
 
 ### 3. Record the start time in `startServer()`
 
+Liveness must mean "still alive a minute later", not "answered once": `dsh web`
+binds the port **before** it loads the plugin tree, so a profile that cannot
+boot still satisfies `waitForServer()`. Counting failures there never counts
+anything. Count the process instead — its lifetime is the only honest signal.
+
 ```js
 serverProc.on('exit', () => {
-  if (Date.now() - lastStartAt > STABLE_UPTIME_MS) fastFailures = 0;
+  fastFailures = Date.now() - lastStartAt > STABLE_UPTIME_MS ? 0 : fastFailures + 1;
   if (serverStartedByUs) {
     serverStartedByUs = false;
     serverProc = null;
     ownedPid = null;
   }
-  if (!quitting) scheduleRevive();
+  if (quitting) return;
+  if (fastFailures >= MAX_FAST_FAILURES) {
+    failPermanently(new Error('server keeps dying right after start'));
+    return;
+  }
+  scheduleRevive();
 });
 ```
 
@@ -83,6 +93,8 @@ function failPermanently(reason) {
     `${reason ? String(reason && reason.message || reason) : ''}`.trimEnd());
 }
 
+// Only for a spawn that never produced a process — everything that did start
+// is counted by the exit handler above.
 function registerReviveFailure(reason) {
   fastFailures += 1;
   if (fastFailures >= MAX_FAST_FAILURES) failPermanently(reason);
@@ -110,8 +122,9 @@ async function reviveServer() {
     }
     const ok = await waitForServer(START_TIMEOUT_MS);
     if (!ok) {
+      // Hung rather than crashed: the kill makes the exit handler count it,
+      // and the 3s heartbeat queues the next attempt.
       killServerTree(false);
-      registerReviveFailure(new Error('started but never answered within the timeout'));
       return;
     }
     reloadWindows();
@@ -156,5 +169,7 @@ app.whenReady().then(async () => {
   event in the desktop shell.
 - If a freshly updated plugin makes the server unbootable, the loop gives up
   after 5 fast failures and shows the log path instead of spinning forever.
+  "Fast failure" is measured by process lifetime, not by the port probe — a
+  server that answers and then dies mid-boot is a failure, not a success.
 - Sessions are fully persisted by DSH (`~/.dsh/sessions`), so an interrupted
   restart never loses conversation history.

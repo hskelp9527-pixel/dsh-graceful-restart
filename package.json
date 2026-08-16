@@ -1,6 +1,6 @@
 {
   "name": "dsh-graceful-restart",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Graceful restart for DeepSeek Harness (DSH) web: a /restart command plus gracefulRestart RPC, drain-aware auto-restart, and desktop-watchdog integration so plugin updates never cut parallel conversations.",
   "type": "module",
   "main": "lib/index.js",
